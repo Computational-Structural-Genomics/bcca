@@ -1,0 +1,126 @@
+---
+title: "TGFBR2 BioGRID and localization check"
+output: html_notebook
+---
+
+```{r setup}
+require(tidyverse)
+require(AnnotationDbi)
+require(org.Hs.eg.db)
+require(GO.db)
+```
+
+# Read in gene-level file available from BioGRID
+```{r}
+fin <- 'BIOGRID-GENE-112906-5.0.257.mitab.txt'
+dat <- read_tsv(fin, show_col_types = FALSE)
+dat
+```
+
+```{r}
+# entrez_ids <- c("7157", "672", "675", "7422", "4609")   # example: TP53, BRCA1, …
+entrez_ids <- c(dat$`ID Interactor A`, dat$`ID Interactor B`) |> unique() |> sort() |>
+  gsub("entrez gene/locuslink:", '', x=_) |> unique() |> sort() 
+head(entrez_ids)
+```
+
+# ── 2. Annotate: gene → GO CC terms (most efficient single call) ─────────────
+```{r}
+go_cc_map <- AnnotationDbi::select(
+  org.Hs.eg.db,
+  keys    = entrez_ids, # swap for gene_symbols + keytype = "SYMBOL"
+  columns = "GO",
+  keytype = "ENTREZID") |>
+  subset(ONTOLOGY == "CC") |>
+  # keep only direct + inherited evidence (drop IEA for high-confidence only)
+  subset(!EVIDENCE %in% c("IEA")) |>
+  with(split(GO, ENTREZID)) # named list: gene → character vector of GO IDs
+```
+
+# ── 3. Jaccard index function ────────────────────────────────────────────────
+```{r}
+jaccard <- function(a, b) {
+  inter <- length(intersect(a, b))
+  union <- length(union(a, b))
+  if (union == 0) return(NA_real_)
+  inter / union
+}
+```
+
+# ── 4. Compare one query gene against all others ────────────────────────────
+```{r}
+query_gene  <- "7048" # TGFBR2
+other_genes <- setdiff(names(go_cc_map), query_gene)
+
+jacc_out <- data.frame(
+  gene    = other_genes,
+  jaccard = sapply(other_genes, function(g)
+              jaccard(go_cc_map[[query_gene]], go_cc_map[[g]])),
+  row.names = NULL) |>
+  transform(jaccard = round(jaccard, 4)) |>
+  (\(df) df[order(-df$jaccard), ])()   # sort descending
+
+head(jacc_out)
+```
+
+# ── Filter to most granular CC terms per gene ────────────────────────────────
+```{r}
+keep_children_only <- function(go_terms) {
+  if (length(go_terms) <= 1) return(go_terms)
+  
+  # GOCCANCESTOR is an environment mapping each GO CC term to its ancestors
+  ancestors <- unlist(AnnotationDbi::mget(
+    go_terms,
+    envir     = GO.db::GOCCANCESTOR,
+    ifnotfound = NA
+  ))
+  
+  # Any term that appears as an ancestor of another term in the set → drop it
+  terms_that_are_ancestors <- intersect(go_terms, ancestors)
+  
+  setdiff(go_terms, terms_that_are_ancestors)
+}
+
+# ── Filter to granular terms ─────────────────────────────────────────────────
+go_cc_map_granular <- lapply(go_cc_map, keep_children_only)
+```
+
+# ── Compare query gene against all others (granular) ────────────────────────
+```{r}
+jacc_out_g <- data.frame(
+  gene    = other_genes,
+  jaccard = sapply(other_genes, function(g)
+              jaccard(go_cc_map_granular[[query_gene]], go_cc_map_granular[[g]])),
+  row.names = NULL ) |>
+  transform(jaccard = round(jaccard, 4)) |>
+  (\(df) df[order(-df$jaccard), ])()
+```
+
+# ── Compare side by side ─────────────────────────────────────────────────────
+```{r}
+jacc_comp <- merge(
+  jacc_out,
+  jacc_out_g,
+  by     = "gene",
+  suffixes = c("_all", "_granular") ) |>
+  (\(df) df[order(-df$jaccard_granular), ])()
+
+head(jacc_comp)
+```
+
+```{r}
+jc <- c(-Inf, 0, 0.1, 0.3, Inf)
+boxplot(jacc_comp$jaccard_all, jacc_comp$jaccard_granular, notch=TRUE)
+
+table(cut(jacc_comp$jaccard_all     , jc))
+table(cut(jacc_comp$jaccard_granular, jc))
+
+table(cut(jacc_comp$jaccard_all     , jc)) * 100 / dim(jacc_comp)[1]
+table(cut(jacc_comp$jaccard_granular, jc)) * 100 / dim(jacc_comp)[1]
+```
+
+```{r}
+tmp <- pivot_longer(data = jacc_comp, cols=c("jaccard_all", "jaccard_granular"))
+ggplot(tmp, aes(x=name, y=value, group = gene)) + geom_line() + theme_bw()
+```
+

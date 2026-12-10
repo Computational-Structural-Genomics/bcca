@@ -1,0 +1,175 @@
+---
+title: "TGFBR2 pilot of BCCA"
+output: html_notebook
+---
+
+# Biomolecular Causal Chains-of-Events Analysis (BCCA).
+
+Pilot project with TGFBR2.
+Linearized version of the BCCA path are analyzed here.
+
+```{r setup}
+knitr::opts_chunk$set(root.dir = '~/', echo = TRUE, rows.print=6)
+knitr::opts_knit$set( root.dir = '~/')
+require(tidyverse)
+source("~/repos/gdi/R/lib_utility.R")
+```
+
+## ZOOMA
+```{r}
+z <- readxl::read_xlsx("Entity Assessment - 2025-12-22-MZ.xlsx", sheet = "ZOOMA_validation", skip = 2)
+z$class2 <- gsub("\\s*\\([^)]+\\)", "",z$`Class?` )
+z$class2 <- plyr::mapvalues( z$class2,
+                             from = c('Mismatch with relevance', 'Term recognition failure','Mismatch with poor relevance',
+                                      'Mismatch with high relevance', 'Poor Partial', NA),
+                               to = c('Acceptable', 'Failure', 'Mismatch', 'Acceptable', 'Poor', 'Failure')) |> 
+  factor(x=_, levels = c('Exact', 'Acceptable', 'Partial', 'Poor', 'Mismatch', 'Failure'))
+
+z <- z %>% separate(`Ontology Class ID`, c("ontology", "ontology_ID"))
+
+zt <- table(z$class2)
+zt
+(100 * zt / sum(zt)) |> round(digits=2)
+```
+
+```{r}
+( sum(zt[1:2]) / sum(zt)) |> round(digits=2)
+```
+
+```{r}
+message("total ontologies used in primary annotation:")
+length(unique(z$ontology))
+length(unique(z$`Term Value`))
+
+message("\nincidence table:")
+table(z$ontology, useNA = 'a') |> sort() |> rev()
+```
+
+### Make the bubble plot for ontology use
+```{r}
+tmp <- table( z$ontology, z$class2 )
+tab <- reshape2::melt(tmp)
+names(tab)[1:2] <- c('ontology', 'match')
+
+tab$ontology <- factor( tab$ontology, levels = table(z$ontology) |> sort() |> names() )
+
+ggplot(tab, aes(x=match, y=ontology, size=value, color=value)) +
+  geom_point() + theme_bw() + ylab('') + xlab('Term Match Level') +
+  scale_size(name="ZOOMA") +
+  scale_color_gradientn(colours = c('white','lightblue','pink',rep('purple',3),'red3'),
+                        name = "ZOOMA")
+
+# ggsave(filename = "ontology_use_for_pilot_path.zooma.png")
+```
+
+## Ontobee
+```{r}
+o <- readxl::read_xlsx("Entity Assessment - 2025-12-22-MZ.xlsx", sheet = "OntoBee-V1", skip = 0)
+o$`Source Ontology` <- gsub('.owl', '', o$`Source Ontology`, fixed=TRUE)
+o$`Also available in Ontology` <- gsub('.owl', '', o$`Also available in Ontology`, fixed=TRUE)
+o$`Also available in Ontology` <- gsub(  '\t', '', o$`Also available in Ontology`)
+```
+
+```{r}
+message("total ontologies used in primary annotation:")
+length(unique(o$`Source Ontology`))
+length(unique(o$`Matched Term`))
+
+message("\nincidence table:")
+table(o$`Source Ontology`) |> sort() |> rev()
+```
+
+```{r}
+message("\nintersect Zooma and Ontobee:")
+intersect( o$`Matched Term` |> tolower() |> unique(),
+           z$`Term Value`   |> tolower() |> unique()
+           ) |> length()
+
+o.lu <- sapply( o$`Matched Term` |> tolower() |> unique(), function(x){nchar(x)}) |> as.numeric()
+z.lu <- sapply( z$`Term Value`   |> tolower() |> unique(), function(x){nchar(x)}) |> as.numeric()
+o.lu |> hist(xlab = "", breaks = c(0,10,20,50,150))
+z.lu |> hist(xlab = "", breaks = c(0,10,20,50,150))
+
+mean(o.lu); sd(o.lu)
+mean(z.lu); sd(z.lu)
+```
+
+```{r}
+c(o$`Source Ontology`,
+  lapply(o$`Also available in Ontology`,
+         function(x){str_split(string=x, pattern=", ")}) |> 
+    unlist() ) -> ot
+
+message("total ontologies used in primary + secondary annotation:")
+length(unique(ot))
+
+message("\nincidence table:")
+ot |> table() |> sort() |> rev()
+```
+
+## Merge the data to compare incidence per ontology
+```{r}
+rbind( data.frame( ontology = o$`Source Ontology`, source="ontobee"),
+       data.frame( ontology = ot, source = "ontobee\n'also in'"),
+       data.frame( ontology = z$ontology, source="zooma") ) -> inc
+inc$ontology <- factor(inc$ontology,
+                       levels=names(sort(table(inc$ontology), decreasing=TRUE)))
+# str(inc)
+
+dat <- table(inc$ontology, inc$source) |> reshape2::melt()
+names(dat) <- c('ontology', 'source', 'instances')
+
+dat <- dat[ !is.na(dat$ontology), ]
+```
+
+```{r fig.width=10, fig.height=4}
+ggplot(dat, aes(x=ontology, fill=source, y = instances)) +
+  geom_col(position = position_dodge(width = 0.7, preserve = "single")) +
+  theme_bw2() + xlab("") + ylab("# Entities") +
+  # scale_fill_manual(values=c("blue3","green3"))
+  scale_fill_manual(values=c("blue3","cornflowerblue","orange2"))
+
+# ggsave(filename = "ontology_use_for_pilot_path.zooma-ontobee.png")
+```
+
+## Bioportal
+```{r}
+b <- readxl::read_xlsx("Entity Assessment - 2025-12-22-MZ.xlsx", sheet = "BioPortal-V1", skip = 0)
+```
+
+```{r}
+message("total ontologies used in primary annotation:")
+length(unique(b$Ontology))
+
+message("\nincidence table:")
+table(b$Ontology) |> sort() |> rev() |> head(n=12)
+```
+
+Colbie did one BioPortal annotation and Bill did another.
+Compare the two, which use exact versus inexact matching.
+```{r}
+b2e <- readxl::read_xlsx("BioPortal matching one term at a time - Hogan 2026-07.xlsx", sheet = "raw exact results", skip = 0)
+b2i <- readxl::read_xlsx("BioPortal matching one term at a time - Hogan 2026-07.xlsx", sheet = "raw inexact results", skip = 0)
+```
+
+```{r}
+message("Search terms represented by exact and inexact matches:")
+b2e$`Search term` |> tolower() |> unique() |> length()
+b2i$`Search term` |> tolower() |> unique() |> length()
+
+message("Matched terms represented by exact and inexact matches:")
+b2e$`Preferred label of class on BioPortal` |> tolower() |> unique() |> length()
+b2i$`Preferred label of class on BioPortal` |> tolower() |> unique() |> length()
+
+message("\nOntologies used:")
+b2e$`Ontology IRI (per BioPortal)` |> tolower() |> unique() |> length()
+b2i$`Ontology IRI (per BioPortal)` |> tolower() |> unique() |> length()
+```
+
+```{r}
+b2e.lu <- sapply( b2e$`Preferred label of class on BioPortal` |> tolower() |> unique(), function(x){nchar(x)}) |> as.numeric()
+b2i.lu <- sapply( b2i$`Preferred label of class on BioPortal` |> tolower() |> unique(), function(x){nchar(x)}) |> as.numeric()
+
+mean(b2e.lu); sd(b2e.lu)
+mean(b2i.lu); sd(b2i.lu)
+```
